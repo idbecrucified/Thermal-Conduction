@@ -46,6 +46,11 @@ public class ThermalConductionMod implements ModInitializer {
         ServerTickEvents.END_LEVEL_TICK.register(this::onLevelTick);
     }
 
+    // Covers snow layers (Blocks.SNOW), full snow blocks (Blocks.SNOW_BLOCK), and powder snow
+    private boolean isAnySnow(BlockState state) {
+        return state.is(Blocks.SNOW) || state.is(Blocks.SNOW_BLOCK) || state.is(Blocks.POWDER_SNOW);
+    }
+
     private void onLevelTick(ServerLevel level) {
         tickCounter++;
         if (tickCounter % 20 != 0) {
@@ -55,6 +60,10 @@ public class ThermalConductionMod implements ModInitializer {
         List<ServerPlayer> players = level.players();
         if (players.isEmpty()) {
             return;
+        }
+
+        if (tickCounter % 100 == 0) {
+            LOGGER.info("Thermal Conduction ticking in {} with {} player(s)", level.dimension().identifier(), players.size());
         }
 
         RandomSource random = level.getRandom();
@@ -127,14 +136,13 @@ public class ThermalConductionMod implements ModInitializer {
 
             Holder<Biome> biome = level.getBiome(immPos);
             boolean warmBiome = biome.value().getBaseTemperature() >= 0.85F;
-            if ((warmBiome || level.isRaining()) && (state.is(Blocks.SNOW) || state.is(Blocks.SNOW_BLOCK))) {
+            if ((warmBiome || level.isRaining()) && isAnySnow(state)) {
                 if (random.nextInt(18) == 0) {
                     meltAndMaybeFlood(level, random, immPos, true);
                 }
             }
 
-            if ((biome.is(BiomeTags.IS_MOUNTAIN) || biome.value().getBaseTemperature() <= 0.15F)
-                    && (state.is(Blocks.SNOW_BLOCK) || state.is(Blocks.SNOW))) {
+            if ((biome.is(BiomeTags.IS_MOUNTAIN) || biome.value().getBaseTemperature() <= 0.15F) && isAnySnow(state)) {
                 tryTriggerAvalanche(level, random, immPos);
             }
         }
@@ -286,7 +294,7 @@ public class ThermalConductionMod implements ModInitializer {
                 }
 
                 BlockState targetState = level.getBlockState(imm);
-                if (targetState.is(Blocks.SNOW) || targetState.is(Blocks.SNOW_BLOCK)) {
+                if (isAnySnow(targetState)) {
                     meltAndMaybeFlood(level, random, imm, false);
                 } else if (targetState.is(Blocks.ICE) || targetState.is(Blocks.FROSTED_ICE)) {
                     level.setBlock(imm, Blocks.WATER.defaultBlockState(), Block.UPDATE_ALL);
