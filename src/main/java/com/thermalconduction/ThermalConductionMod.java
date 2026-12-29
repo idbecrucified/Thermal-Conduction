@@ -267,11 +267,8 @@ public class ThermalConductionMod implements ModInitializer {
         if (state.is(Blocks.GOLD_BLOCK)) {
             return MAX_GOLD_HEAT;
         }
-        if (state.is(Blocks.COPPER_BLOCK)
-                || state.is(Blocks.EXPOSED_COPPER)
-                || state.is(Blocks.WEATHERED_COPPER)
-                || state.is(Blocks.OXIDIZED_COPPER)
-                || state.is(Blocks.WAXED_COPPER_BLOCK)) {
+        if (Blocks.COPPER_BLOCK.asList().contains(state.getBlock())
+                || state.getBlock() == Blocks.COPPER_BLOCK.baseBlock()) {
             return MAX_COPPER_HEAT;
         }
         return 0;
