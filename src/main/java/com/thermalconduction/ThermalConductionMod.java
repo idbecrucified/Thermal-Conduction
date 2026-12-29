@@ -27,12 +27,12 @@ import java.util.Set;
 
 public class ThermalConductionMod implements ModInitializer {
 
-    private static final int PLAYER_SCAN_RADIUS = 32;
-    private static final int MELT_RADIUS = 2;
+    private static final int PLAYER_SCAN_RADIUS = 36;
+    private static final int MELT_RADIUS = 3;
 
     // Heat ratings (higher = conducts farther or warms a wider radius)
-    private static final int MAX_COPPER_HEAT = 16;
-    private static final int MAX_GOLD_HEAT = 22;
+    private static final int MAX_COPPER_HEAT = 18;
+    private static final int MAX_GOLD_HEAT = 24;
 
     private int tickCounter = 0;
 
@@ -63,7 +63,7 @@ public class ThermalConductionMod implements ModInitializer {
             // 1. Lava proximity damage & radiant warmth
             applyLavaProximityEffects(level, player, pPos);
 
-            // 2. Scan nearby blocks for heat sources, chimneys, avalanches, and melt/flood effects
+            // 2. Scan nearby blocks across a wide vertical range for heat sources, chimneys, avalanches, and melt/flood
             for (int dx = -PLAYER_SCAN_RADIUS; dx <= PLAYER_SCAN_RADIUS; dx += 16) {
                 for (int dz = -PLAYER_SCAN_RADIUS; dz <= PLAYER_SCAN_RADIUS; dz += 16) {
                     BlockPos sectorCenter = new BlockPos(pPos.getX() + dx, pPos.getY(), pPos.getZ() + dz);
@@ -92,7 +92,6 @@ public class ThermalConductionMod implements ModInitializer {
         }
 
         if (nearLava && !player.isCreative() && !player.isSpectator()) {
-            // Hurts players standing right next to or touching lava
             player.igniteForSeconds(2.0F);
             player.hurtServer(level, level.damageSources().lava(), 2.0F);
         }
@@ -105,8 +104,8 @@ public class ThermalConductionMod implements ModInitializer {
             Map<BlockPos, Integer> heatMap,
             Queue<BlockPos> conductionQueue
     ) {
-        BlockPos min = center.offset(-8, -12, -8);
-        BlockPos max = center.offset(8, 16, 8);
+        BlockPos min = center.offset(-8, -40, -8);
+        BlockPos max = center.offset(8, 24, 8);
 
         for (BlockPos pos : BlockPos.betweenClosed(min, max)) {
             BlockState state = level.getBlockState(pos);
@@ -114,23 +113,22 @@ public class ThermalConductionMod implements ModInitializer {
             // A. Lava sources conduct strong heat into adjacent copper/gold and warm nearby blocks
             if (state.is(Blocks.LAVA)) {
                 seedHeatNeighbors(level, pos, MAX_GOLD_HEAT, heatMap, conductionQueue);
-                warmSurroundingBlocks(level, pos, 2, heatMap);
+                warmSurroundingBlocks(pos, 3, heatMap);
             }
 
             // B. Furnaces (all types), campfires, and lanterns raise local temperature
             int applianceHeat = getApplianceHeat(state);
             if (applianceHeat > 0) {
-                warmSurroundingBlocks(level, pos, applianceHeat, heatMap);
-                seedHeatNeighbors(level, pos, applianceHeat * 3, heatMap, conductionQueue);
+                warmSurroundingBlocks(pos, applianceHeat + 1, heatMap);
+                seedHeatNeighbors(level, pos, applianceHeat * 4, heatMap, conductionQueue);
 
-                // C. Chimneys: if a lit furnace or campfire has a vertical flue/chimney above it,
-                // send heat up the chimney and melt snow on roofs above the chimney top
+                // C. Chimneys: send heat up flues/chimneys and warm roof snow above
                 if (isSmokeAppliance(state)) {
                     processChimneyDraft(level, pos, heatMap);
                 }
             }
 
-            // D. Realistic natural snowmelt & flood runoff in warm biomes or during rain
+            // D. Natural snowmelt & flood runoff in warm biomes or during rain
             Holder<Biome> biome = level.getBiome(pos);
             boolean warmBiome = biome.value().getBaseTemperature() >= 0.85F;
             if ((warmBiome || level.isRaining()) && (state.is(Blocks.SNOW) || state.is(Blocks.SNOW_BLOCK))) {
@@ -140,7 +138,8 @@ public class ThermalConductionMod implements ModInitializer {
             }
 
             // E. Snowy mountain avalanches on steep slopes
-            if (biome.is(BiomeTags.IS_MOUNTAIN) && (state.is(Blocks.SNOW_BLOCK) || state.is(Blocks.SNOW))) {
+            if ((biome.is(BiomeTags.IS_MOUNTAIN) || biome.value().getBaseTemperature() <= 0.15F)
+                    && (state.is(Blocks.SNOW_BLOCK) || state.is(Blocks.SNOW))) {
                 tryTriggerAvalanche(level, random, pos.immutable());
             }
         }
@@ -148,7 +147,6 @@ public class ThermalConductionMod implements ModInitializer {
 
     private int getApplianceHeat(BlockState state) {
         boolean lit = state.hasProperty(BlockStateProperties.LIT) ? state.getValue(BlockStateProperties.LIT) : true;
-
         if (!lit) {
             return 0;
         }
@@ -177,13 +175,13 @@ public class ThermalConductionMod implements ModInitializer {
     }
 
     private void processChimneyDraft(ServerLevel level, BlockPos sourcePos, Map<BlockPos, Integer> heatMap) {
-        // Trace upward through chimney/flue blocks
         BlockPos cursor = sourcePos.above();
         int steps = 0;
-        while (steps < 16) {
+
+        while (steps < 20) {
             BlockState current = level.getBlockState(cursor);
             if (isChimneyMaterial(current)) {
-                heatMap.merge(cursor.immutable(), 5, Math::max);
+                heatMap.merge(cursor.immutable(), 6, Math::max);
                 cursor = cursor.above();
                 steps++;
             } else {
@@ -191,11 +189,10 @@ public class ThermalConductionMod implements ModInitializer {
             }
         }
 
-        // If we climbed at least 2 blocks up a chimney, warm the roof area above the chimney top
-        if (steps >= 2) {
-            for (BlockPos roofPos : BlockPos.betweenClosed(cursor.offset(-3, -1, -3), cursor.offset(3, 3, 3))) {
-                heatMap.merge(roofPos.immutable(), 4, Math::max);
-            }
+        // Warm the roof area above the chimney top (or above the appliance if there's a short flue)
+        BlockPos ventCenter = steps >= 1 ? cursor : sourcePos.above(2);
+        for (BlockPos roofPos : BlockPos.betweenClosed(ventCenter.offset(-5, -2, -5), ventCenter.offset(5, 3, 5))) {
+            heatMap.merge(roofPos.immutable(), 5, Math::max);
         }
     }
 
@@ -206,10 +203,13 @@ public class ThermalConductionMod implements ModInitializer {
                 || state.is(Blocks.COBBLED_DEEPSLATE)
                 || state.is(Blocks.DEEPSLATE_BRICKS)
                 || state.is(Blocks.TUFF_BRICKS)
-                || state.is(Blocks.MUD_BRICKS);
+                || state.is(Blocks.MUD_BRICKS)
+                || state.is(Blocks.OAK_PLANKS)
+                || state.is(Blocks.SPRUCE_PLANKS)
+                || state.is(Blocks.DARK_OAK_PLANKS);
     }
 
-    private void warmSurroundingBlocks(ServerLevel level, BlockPos origin, int radius, Map<BlockPos, Integer> heatMap) {
+    private void warmSurroundingBlocks(BlockPos origin, int radius, Map<BlockPos, Integer> heatMap) {
         for (BlockPos pos : BlockPos.betweenClosed(origin.offset(-radius, -radius, -radius), origin.offset(radius, radius, radius))) {
             double dist = Math.sqrt(origin.distSqr(pos));
             int heat = Math.max(0, radius + 1 - (int) Math.round(dist));
@@ -304,7 +304,6 @@ public class ThermalConductionMod implements ModInitializer {
     private void meltAndMaybeFlood(ServerLevel level, RandomSource random, BlockPos snowPos, boolean heavyRunoff) {
         level.setBlock(snowPos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
 
-        // If snow melts on a slope or low basin during heavy melt/rain, create a small water runoff puddle/flood
         int floodChance = heavyRunoff ? 12 : 28;
         if (random.nextInt(floodChance) == 0) {
             BlockPos below = snowPos.below();
@@ -322,26 +321,31 @@ public class ThermalConductionMod implements ModInitializer {
     }
 
     private void tryTriggerAvalanche(ServerLevel level, RandomSource random, BlockPos snowPos) {
-        // Low chance per tick on steep snowy mountain slopes
-        if (random.nextInt(90) != 0) {
+        // ~10% chance per second per slope block so avalanches are clearly noticeable on snowy mountains
+        if (random.nextInt(10) != 0) {
             return;
         }
 
-        // Check if there is a drop-off in front/below to simulate a steep slope
+        // Only slide if nothing is directly on top of this snow block
+        if (!level.getBlockState(snowPos.above()).isAir()) {
+            return;
+        }
+
         for (Direction dir : Direction.Plane.HORIZONTAL) {
-            BlockPos stepOut = snowPos.relative(dir);
-            BlockPos stepDown = stepOut.below();
-            if (level.getBlockState(stepOut).isAir() && level.getBlockState(stepDown).isAir()) {
-                // Slide snow downward
+            BlockPos lowerNeighbor = snowPos.relative(dir).below();
+            BlockPos steeperNeighbor = lowerNeighbor.below();
+            if (level.getBlockState(lowerNeighbor).isAir() || level.getBlockState(steeperNeighbor).isAir()) {
                 level.setBlock(snowPos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
-                BlockPos fallTarget = stepDown;
+
+                BlockPos fallTarget = snowPos.relative(dir).below();
                 while (fallTarget.getY() > level.getMinY() + 1 && level.getBlockState(fallTarget.below()).isAir()) {
                     fallTarget = fallTarget.below();
                 }
-                level.setBlock(fallTarget, Blocks.SNOW_BLOCK.defaultBlockState(), Block.UPDATE_ALL);
+                if (level.getBlockState(fallTarget).isAir()) {
+                    level.setBlock(fallTarget, Blocks.SNOW_BLOCK.defaultBlockState(), Block.UPDATE_ALL);
+                }
 
-                // Bury/damage any living entity caught in the slide
-                AABB hitBox = new AABB(fallTarget).inflate(1.0);
+                AABB hitBox = new AABB(fallTarget).inflate(1.2);
                 for (LivingEntity entity : level.getEntitiesOfClass(LivingEntity.class, hitBox, LivingEntity::isAlive)) {
                     entity.hurtServer(level, level.damageSources().freeze(), 3.0F);
                 }
