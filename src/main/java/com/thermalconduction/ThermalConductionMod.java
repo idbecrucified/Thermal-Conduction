@@ -16,6 +16,8 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.AABB;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayDeque;
 import java.util.HashMap;
@@ -27,10 +29,12 @@ import java.util.Set;
 
 public class ThermalConductionMod implements ModInitializer {
 
-    private static final int PLAYER_SCAN_RADIUS = 36;
+    public static final String MOD_ID = "thermal_conduction";
+    public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
+
+    private static final int PLAYER_SCAN_RADIUS = 32;
     private static final int MELT_RADIUS = 3;
 
-    // Heat ratings (higher = conducts farther or warms a wider radius)
     private static final int MAX_COPPER_HEAT = 18;
     private static final int MAX_GOLD_HEAT = 24;
 
@@ -38,6 +42,7 @@ public class ThermalConductionMod implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        LOGGER.info("Thermal Conduction mod initialized!");
         ServerTickEvents.END_LEVEL_TICK.register(this::onLevelTick);
     }
 
@@ -59,11 +64,8 @@ public class ThermalConductionMod implements ModInitializer {
 
         for (ServerPlayer player : players) {
             BlockPos pPos = player.blockPosition();
-
-            // 1. Lava proximity damage & radiant warmth
             applyLavaProximityEffects(level, player, pPos);
 
-            // 2. Scan nearby blocks across a wide vertical range for heat sources, chimneys, avalanches, and melt/flood
             for (int dx = -PLAYER_SCAN_RADIUS; dx <= PLAYER_SCAN_RADIUS; dx += 16) {
                 for (int dz = -PLAYER_SCAN_RADIUS; dz <= PLAYER_SCAN_RADIUS; dz += 16) {
                     BlockPos sectorCenter = new BlockPos(pPos.getX() + dx, pPos.getY(), pPos.getZ() + dz);
@@ -75,10 +77,7 @@ public class ThermalConductionMod implements ModInitializer {
             }
         }
 
-        // 3. Conduct heat through connected Copper and Gold blocks
         propagateHeatThroughMetals(level, heatMap, conductionQueue);
-
-        // 4. Melt snow & ice around heated blocks and trigger runoff floods
         meltSnowAndIceAndFlood(level, random, heatMap);
     }
 
@@ -104,43 +103,39 @@ public class ThermalConductionMod implements ModInitializer {
             Map<BlockPos, Integer> heatMap,
             Queue<BlockPos> conductionQueue
     ) {
-        BlockPos min = center.offset(-8, -40, -8);
+        BlockPos min = center.offset(-8, -32, -8);
         BlockPos max = center.offset(8, 24, 8);
 
         for (BlockPos pos : BlockPos.betweenClosed(min, max)) {
-            BlockState state = level.getBlockState(pos);
+            BlockPos immPos = pos.immutable();
+            BlockState state = level.getBlockState(immPos);
 
-            // A. Lava sources conduct strong heat into adjacent copper/gold and warm nearby blocks
             if (state.is(Blocks.LAVA)) {
-                seedHeatNeighbors(level, pos, MAX_GOLD_HEAT, heatMap, conductionQueue);
-                warmSurroundingBlocks(pos, 3, heatMap);
+                seedHeatNeighbors(level, immPos, MAX_GOLD_HEAT, heatMap, conductionQueue);
+                warmSurroundingBlocks(immPos, 3, heatMap);
             }
 
-            // B. Furnaces (all types), campfires, and lanterns raise local temperature
             int applianceHeat = getApplianceHeat(state);
             if (applianceHeat > 0) {
-                warmSurroundingBlocks(pos, applianceHeat + 1, heatMap);
-                seedHeatNeighbors(level, pos, applianceHeat * 4, heatMap, conductionQueue);
+                warmSurroundingBlocks(immPos, applianceHeat + 1, heatMap);
+                seedHeatNeighbors(level, immPos, applianceHeat * 4, heatMap, conductionQueue);
 
-                // C. Chimneys: send heat up flues/chimneys and warm roof snow above
                 if (isSmokeAppliance(state)) {
-                    processChimneyDraft(level, pos, heatMap);
+                    processChimneyDraft(level, immPos, heatMap);
                 }
             }
 
-            // D. Natural snowmelt & flood runoff in warm biomes or during rain
-            Holder<Biome> biome = level.getBiome(pos);
+            Holder<Biome> biome = level.getBiome(immPos);
             boolean warmBiome = biome.value().getBaseTemperature() >= 0.85F;
             if ((warmBiome || level.isRaining()) && (state.is(Blocks.SNOW) || state.is(Blocks.SNOW_BLOCK))) {
                 if (random.nextInt(18) == 0) {
-                    meltAndMaybeFlood(level, random, pos.immutable(), true);
+                    meltAndMaybeFlood(level, random, immPos, true);
                 }
             }
 
-            // E. Snowy mountain avalanches on steep slopes
             if ((biome.is(BiomeTags.IS_MOUNTAIN) || biome.value().getBaseTemperature() <= 0.15F)
                     && (state.is(Blocks.SNOW_BLOCK) || state.is(Blocks.SNOW))) {
-                tryTriggerAvalanche(level, random, pos.immutable());
+                tryTriggerAvalanche(level, random, immPos);
             }
         }
     }
@@ -189,7 +184,6 @@ public class ThermalConductionMod implements ModInitializer {
             }
         }
 
-        // Warm the roof area above the chimney top (or above the appliance if there's a short flue)
         BlockPos ventCenter = steps >= 1 ? cursor : sourcePos.above(2);
         for (BlockPos roofPos : BlockPos.betweenClosed(ventCenter.offset(-5, -2, -5), ventCenter.offset(5, 3, 5))) {
             heatMap.merge(roofPos.immutable(), 5, Math::max);
@@ -321,12 +315,10 @@ public class ThermalConductionMod implements ModInitializer {
     }
 
     private void tryTriggerAvalanche(ServerLevel level, RandomSource random, BlockPos snowPos) {
-        // ~10% chance per second per slope block so avalanches are clearly noticeable on snowy mountains
         if (random.nextInt(10) != 0) {
             return;
         }
 
-        // Only slide if nothing is directly on top of this snow block
         if (!level.getBlockState(snowPos.above()).isAir()) {
             return;
         }
